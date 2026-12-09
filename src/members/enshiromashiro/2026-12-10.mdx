@@ -1,0 +1,266 @@
+---
+title: foobar2000で再生している曲の情報をDiscordに表示する (ただしUbuntuで)
+---
+
+# foobar2000で再生している曲の情報をDiscordに表示する (ただしUbuntuで)
+
+この記事は[Anthrotech Advent Calendar 2026](https://adventar.org/calendars/13298) の10日目の記事です。
+
+-----
+
+## あらまし
+
+円白ましろと申します。お絵描きと楽器あそびに音づくり、そして計算機がすきないぬ (という自認の菌類) です。
+
+この記事では、Ubuntu上で音楽プレイヤー[foobar2000](https://www.foobar2000.org/)で再生中の音楽の情報を[DiscordのRich Presence](https://docs.discord.com/developers/platform/rich-presence)に連携できるようにする方法を書きました。
+
+[foobard](https://git.sr.ht/~dropbear/foobard)を用いてデーモンとfoobar2000プラグインを用意し再生情報を取得し、デーモンからDiscordへは[discordrp-mpris](https://github.com/FichteFoll/discordrp-mpris)を用いて連携します。
+
+これらを反映したLinuxでのDiscord Rich Presence用リポジトリがこちら [discord-rich-presence-linux](https://github.com/enshiromashiro/discord-rich-presence-linux)です。
+
+## 動機および目的
+
+わたくしはUbuntuで暮らしています。この記事を書くのもVRChatもそのほかSteamゲームもDTMもすべてUbuntuの上でやっています。[Wine](https://www.winehq.org/)があるのでWindows用のプログラムもけっこう動きます。
+
+まだWindows上で生活していたころ、音楽を聴くのにfoobar2000というオーディオプレーヤーを使っていました。プレイリストがタブ表示できて再生プラグインが充実しており、UIがうるさくないので好きでした。Ubuntuに移ったとき、音楽プレーヤーをどうするかかなり悩みました。RhythmboxにAudacious、Deadbeaf。試しても試しても、なんだかしっくりこないものばかりでした。最終的に「wineがあるわ！」ということでfoobar2000をそのまま使っています。
+
+ところで最近知ったのですが、SpotifyのデスクトップアプリはDiscordのプレイ中ゲームの表示みたいに`🎵hogehoge`と「hogehogeってアーティストの音楽を聴いてるよ！」の表示をDiscordに出します。
+
+![図1. 完成版Rich Presence (簡易表示)](2026-12-10_figures/fig01.png)
+
+![図2. 完成版Rich Presence (詳細表示)](2026-12-10_figures/fig02.png)
+
+
+
+これをfoobar2000でもやりたい、と、そういうわけです。
+
+Linuxデスクトップで生活するということは、求めるものは自分で得る世界に住んでいるということ。なのでなんとかしてみようとしました。
+
+## 調査
+
+Linuxでfoobar2000を (もちろんwine上で) 利用しつつRich Presenceをする方法は、さっと調べた感じ次のようなものがありました:
+
+1. [foobard](https://git.sr.ht/~dropbear/foobard)
+    - foobar2000プラグインとプラグインからデータを受けるデーモンがセットになったもの
+    - デーモンは再生情報を[MPRIS (Media Player Remote Interfacing Specification)](https://specifications.freedesktop.org/mpris/latest/)というプロトコルで他のプロセスに公開する
+        - MPRIS自体は[D-Bus](https://ja.wikipedia.org/wiki/D-Bus)を経由して情報を公開するようです。([D-BusってWindowsでも動くんかー。へー。](https://wiki.freedesktop.org/Software/dbus/#windowsport))
+        - なのでMPIRSからRich Presenceへの橋渡しが別途必要
+            - これがつかえそう: [discordrp-mpris](https://github.com/FichteFoll/discordrp-mpris)
+    - 「試してないけどClang使えばLinux上でクロスコンパイルできそう」っぽい文字列がREADMEにある
+2. [foobar_wine_drpc](https://github.com/rafetefe/foobar_wine_drpc)
+    - プラグインから一発でRich Presenceしてくれそうな気配がある
+    - ただし、ビルドにVisual C++が入りそう。Ubuntuでビルドできない…
+
+2だとリポジトリには.dllが置いてあるのでこれをもってきてパーンで動きそうな気配があります。
+
+ただ、READMEに「試してないけどLinuxでビルドできるかも…？」の記述があるのを見てしまいました。じつはわたくし、趣味のひとつはビルドなんですよね。なので1の方法をまず試したいです。あんなこと、書いてあるのがいけない。
+
+どうせ1で失敗しても2の方法があるので、2を~~フールセーフ~~フォールバック先として考え、安心して1を試すことにしました。
+
+## foobardのビルド
+
+foobardのソースコードをながめるとMakefileが2つあります。1つはリポジトリ直下にあるデーモン (`foobard.c`) 用でもう1つはfoobar2000のプラグイン用 (`foo_mpris/`) 用です。foobar2000のプラグイン名は`foo_xxxx`という形式をしているので一目瞭然です。デーモンのほうはbuild-essentialや依存しているlibsystemd-devを入れたらすぐビルドできました。
+
+プラグインのビルドですが、クロスコンパイル用のあれこれなど依存関係が多く手元の環境がごちゃごちゃするのが自明なのでDockerコンテナ内でビルドし、その結果を取り出す形をとりました。つぎのようなファイルを用意してビルドします。
+
+- [build-foobard](https://github.com/enshiromashiro/foobard/blob/build-all-in-linux-container/build-foobard)
+- [depends.list](https://github.com/enshiromashiro/foobard/blob/build-all-in-linux-container/depends.list)
+- [Dockerfile.builder](https://github.com/enshiromashiro/foobard/blob/build-all-in-linux-container/Dockerfile.builder)
+
+プラグインSDKはリポジトリに入っていましたが、足りない依存ライブラリは失敗時のエラーメッセージを見てdepends.listに追加していきます。そうすると以下の問題に遭遇しました:
+
+1. ファイル名の大文字小文字問題
+2. ヘッダのインクルードが足りない問題
+3. MSVCのSDKにしかないヘッダがあるっぽい問題
+4. インクルードパスが不足してた問題
+
+修正コミット ([e5b6aab on enshiromashiro/foobard](https://github.com/enshiromashiro/foobard/commit/e5b6aabeaa5992439ed98c37386c1db06b5f2b42)) では1発ですべて変更しています。2と4は直すのは簡単で、1と3が面倒でした。2と4は、おそらく作者の環境とクリーンなDocker内でインクルードパスが異なっているからでしょう。Makefileなりソースコードなりを修正すれば終わりです。3は、インストールを自動化してくれるツール ([xwin](https://github.com/Jake-Shadle/xwin)) を見つけたのでそれを利用してライブラリパスをいじれば終了です。1が一番大変でした。
+
+Windowsでは歴史的経緯からファイル名の大文字小文字は同じ文字として扱われます。つまり`hoge.txt`と`HOGE.txt`と`hoge.TXT`は同じファイル名です。これはC言語でのヘッダのインクルードも同じです。`Windows.h`と`windows.h`、`WinSock2.h`や`winsock2.h`は同じファイルであると、Windows上では見なされます。ところがLinuxでは大文字小文字を区別するので、MinGWやWineにあるヘッダファイルが大文字小文字の点でファイル名が異なると、ビルドが失敗します。少数であれば失敗の度に直せしてビルドを通せばいいのですがたくさんあるとビルドの失敗原因を突き止めづらくなるので、やりたくありません。ですがプラグインのソースコードおよびプラグインSDKでは大文字小文字の異なるヘッダのインクルードの山でした。
+
+そこで、Clang (LLVMがバックエンドのCコンパイラ) のVirtual Filesystem Overlayで大文字小文字の差を吸収します。この機能は、指定したパスをClangに対して抽象化層を挟んで読ませる機能のようですが、[ドキュメント](https://llvm.org/docs/)には記述がなく[doxygenのクラス図と説明](https://llvm.org/doxygen/classllvm_1_1vfs_1_1OverlayFileSystem.html)を読んで察せ、という位置付けのようです。オーバーレイの設定はyamlファイルに書き`-ivfsoverlay vfsconfig.yaml`みたいにオプション渡せということです。
+
+このyamlファイルに何を書くのかですが、[こちらに記載してありました](https://llvm.org/doxygen/classllvm_1_1vfs_1_1RedirectingFileSystem.html#details)。こんなふうに書け、とのこと。
+
+```yaml
+{
+  'version': <version number>,
+  <optional configuration>
+  'roots': [
+             <directory entries>
+           ]
+}
+```
+
+この`optional configuration`のところに`case-sensitive: false`と書けば大文字小文字に関してWindowsと同じ挙動になります。`roots`内の要素の`type`はオーバーレイの仕方を文字列で指定します。ここを`directory-remap`を用いる方法と、`directory`と`file`でファイルパスを指定してマップする方法があるようです。が、`directory-remap`は指定したディレクトリをパス置き換えするだけなので大文字小文字の抽象化はやってくれません……ってドキュメントに書いてないのでこれで2日ほど溶解けました。
+
+ちゃんとディレクトリとファイルをすべて書いてあげないと`case-sensitive: false`してくれないということで、こんなスクリプト[`generate-vfsoverlay-config.py`](https://github.com/enshiromashiro/foobard/blob/build-all-in-linux-container/generate-vfsoverlay-config.py)を用意してビルド前に実行しています:
+
+```python
+# generate-vfsoverlay-config.py
+import os, json
+from pathlib import Path
+
+targets = ['/build-foo_mpris/msvc', '/build-foo_mpris/foobard.src']
+
+def entry(path):
+  if path.is_dir():
+    return { 'type': 'directory', 'name': path.name, 'contents': [entry(e) for e in path.iterdir()] }
+  else:
+    return { 'type': 'file', 'name': path.name, 'external-contents': str(path) }
+
+def root(pathstr):
+  r = entry(Path(pathstr))
+  return { 'type': 'directory', 'name': pathstr, 'contents': r['contents'] }
+
+config = { 'version': 0, 'case-sensitive': False, 'roots': [root(t) for t in targets] }
+print(json.dumps(config))
+```
+
+パス`/build-foo_mpris/msvc`はコンテナ内にxwin (MSVCのSDKを取得して展開するユーティリティ)で取得したMSVCのSDKのルートディレクトリへのパスです。MSVC SDKのヘッダファイルだけでなく、foobardに同梱されているプラグインSDKのヘッダファイルでも大文字小文字問題が発生していたので、foobardのソースコードもまるっとvfs overlayしています。
+
+これでやっとビルドが成功しました。ここまで1週間ほどかかりました。たの死かったです。
+
+## 動作確認する
+
+これで、スクリプト`build-foobard`を叩くと`foobard`と`foo_mpris.dll`の2つのファイルができるようになりました。`foobard`はコマンドラインで立ち上げますが`foo_mpris.dll`はfoobar2000のプラグインディレクトリに置く必要があります。foobar2000のプラグインディレクトリはWindowsでは`%USERPROFILE%\AppData\Roaming\foobar2000-v2\user-components-x64`なので、ここにディレクトリ`foo_mpris`を作りその中に`foo_mpris.dll`を置きます。
+
+この状態でfoobar2000を起動し、読みこまれたプラグイン一覧を確認します。
+
+![図3. foobar2000のプラグイン一覧でfoo_mpris.dllが読み込まれているところ](2026-12-10_figures/fig03.png)
+
+なんと、読み込まれています！ ビルドは成功のようです。
+
+プラグインとデーモンがちゃんと接続できていれば、MPRISプロトコルでfoobar2000の存在を感知できるはずです。Ubuntuの`playerctl`パッケージをインストールして確認してみます。以下のようになりました。
+
+```shell
+$ playerctl -l
+vivaldi.instance27204
+```
+
+foobar2000はないですね。Vivaldi (ブラウザ) ってMPRISを喋れるんですね。へー。MPRISはD-Busの上に作られたプロトコルなのでD-Busからデーモンが見えているか確認します。こちらは`busctl`コマンドで見てみます。
+
+```shell
+$ busctl list | grep -E -i '(mpris|foobar)'
+:1.88                                              6898 mpris-proxy     mashiro             :1.88         user@1000.service             -       -
+```
+
+なんかありますがVivaldiのほうかもしれないですよね。foo_mpris.dllのソースコード ([foo_mpris/src/socket.cpp on enshiromashiro/foobard](https://github.com/enshiromashiro/foobard/blob/388fee49550786f0ae49e26f474478476ac946a5/foo_mpris/src/socket.cpp#L70))と、デーモンと接続できたらfoobar2000のコンソールに`[foo_mpris] Connected to socket`と表示されるようですが、それも出ていません。printfデバッグで、デーモンとプラグインがどこまで動いているか調べてみると、どうもプラグインがUNIXソケットを開けずにリトライし続けていました。
+
+そういえばREADMEにソケットがうんぬんみたいな記述が……あったんですよ……。
+
+> Note: Upstream Wine does not currently support Unix sockets. I have submitted [a merge request](https://gitlab.winehq.org/wine/wine/-/merge_requests/2786) implementing support for them.
+
+[Windows 10でUNIXソケットが実装された](https://bugs.python.org/issue33408)ようですがwineはUNIXソケットにはまだ対応しておらず (現在最新のstable版であるWine 11.0でも未対応) 、foobard作者のマージリクエストもまたマージされておらず…… (2023年に立てて2025年でもマージされておらず……たいへん……)。UNIXソケット以外の手をとる必要がありそうです。
+
+なのでIPv4で、たとえば`localhost:12321`とかで通信するようにデーモンとプラグインを書き換えることにしました。MANページとか読みながらぱぱーーっと書いて ([388fee4 on enshiromashiro/foobard](https://github.com/enshiromashiro/foobard/commit/388fee49550786f0ae49e26f474478476ac946a5)) ビルドすると……。
+
+![図4. プラグインがデーモンとコネクション確立できたログ](2026-12-10_figures/fig04.png)
+
+おおー。
+
+```shell
+$ playerctl -p foobar2000 metadata
+foobar2000 mpris:trackid             '/'
+foobar2000 mpris:length              304240000
+foobar2000 mpris:artUrl
+foobar2000 mpris:album               REBROADCAST
+foobar2000 xesam:artist              the pillows
+foobar2000 xesam:date                2018-09-19
+foobar2000 xesam:title               ぼくのともだち
+foobar2000 xesam:trackNumber         4
+```
+
+`playerctl`ではもはや再生中の曲のメタデータがとれます。満足です。
+
+あとは調査のところででてきた[discordrp-mpris](https://github.com/FichteFoll/discordrp-mpris)をセットアップして起動してみます。このソフトウェアはPython製なので適当に`python3 -m venv venv && venv/bin/python -m pip install discordrp-mpris/`して起動すればよいです。すると……。
+
+![図5. Discord Rich Presenceできたところ (簡易表示)](2026-12-10_figures/fig05.png)
+
+![図6. Discord Rich Presenceできたところ (詳細表示)](2026-12-10_figures/fig06.png)
+
+これでぼくも𝓓𝓲𝓼𝓬𝓸𝓻𝓭で𝓡𝓲𝓬𝓱な𝓟𝓻𝓮𝓼𝓮𝓷𝓬𝓮ができました。
+
+## 使っていると微妙な点が……
+
+で、使っていると𝕣𝕚𝕔𝕙な𝕡𝕣𝕖𝕤𝕖𝕟𝕔𝕖の表示が微妙なところに気付きます。
+
+1. アイコンもないし、`Media (mpris2)`ってなんだよ……
+    - discordrp-mprisのソースに書いてある[Discordアプリ](https://docs.discord.com/developers/quick-start/overview-of-apps)に設定されている名前
+    - 自分でDiscordアプリを作れば変えられる
+1. 音楽を聴いているのにゲームプレイ中の絵文字になっている
+    - 音楽を聴いているときは音符になっててほしい (Spotifyはなっている)
+2. Discord左下などの短い表示だとアプリすらでてない
+    - そもそもアーティスト名をだしてほしい
+
+と、いうわけで改善していきます。
+
+Discordアプリは適当につくってアイコンを設定し、アプリケーションIDを取得してコード中のIDを更新すればよいです ([6449b3e on enshiromashiro/discordrp-mpris](https://github.com/enshiromashiro/discordrp-mpris/commit/6449b3e70cbd65eab949038da473caaaf14b4e8f))。そうすると、こうなります。
+
+![図7. 表示の改善1 (簡易版)](2026-12-10_figures/fig07.png)
+
+![図8. 表示の改善2 (詳細版)](2026-12-10_figures/fig08.png)
+
+
+ゲーム中なのか音楽リッスン中なのかは、Discord Social SDKのドキュメントに列挙型の定義があります ([`ActivityTypes` on discordpp Namespace Referende](https://discord.com/developers/docs/social-sdk/namespacediscordpp.html#a6c76a8cbbc9270f025fd6854d5558660))。discordrp-mprisのコードを読むと、この値は一切触られていなかったので初期値の`0` (Playing) になっていたのでしょう。ではLisgeningの`2`にすると、音符になります。
+
+アーティスト名を表示したい件については、ActivityTypeもそうなのですがコンフィグファイルで書けるかんじにはなっていませんでした。なのでいったんハードコードされた書式を書き換えて実現しました ([92b4b3a on enshiromashiro/discordrp-mpris](https://github.com/enshiromashiro/discordrp-mpris/commit/92b4b3a0f6380bb6a573ea90a499fe2c1679045c))。雑ハック。だんだんめんどうになってきたのです。
+
+これでついに目的の表示を得ました。
+
+![図1. 完成版Rich Presence (簡易表示)](2026-12-10_figures/fig01.png)
+
+![図2. 完成版Rich Presence (詳細表示)](2026-12-10_figures/fig02.png)
+
+もう問題ないですね。
+
+## あわやインシデント
+
+この状態で安心して使っていましたが、思わぬ問題が発覚するのです……。
+
+ふとDiscord見ると`🎵 ホーム / X`となっていました。なん……え……、おぉん……？？
+
+もちろんこれはTwitter (X) のホームタイムラインのtitle要素ですね。え。なんで。じつはこの現象、動作確認のところで原因っぽい挙動を書いています。そう、`playerctl`でMPRISの疎通確認をしているところです。
+
+> ```shell
+> $ playerctl -l
+> vivaldi.instance27204
+> ```
+> 
+> foobar2000はないですね。Vivaldi (ブラウザ) ってMPRISを喋れるんですね。へー。MPRISはD-Busの上に作られたプロトコルなのでD-Busからデーモンが見えているか確認します。こちらは`busctl`コマンドで見てみます。
+
+おぼえてますか。そう。ブラウザによっては動画や音声を再生しているとき、MPRISでドキュメントのタイトルを送ってくるのです！！ 
+
+このツイートをブラウザで再生して確認してみました。
+
+<blockquote class="twitter-tweet"><p lang="ja" dir="ltr">水の中っぽい音のアイデアをBitwigのGridで実験した。細部をこだわるとそれっぽくなるんかなあ。 https://t.co/BBXl0uSd3w</p>&mdash; 円白ましろ (@enshiromashiro) <a href="https://x.com/enshiromashiro/status/2067157118621479060?ref_src=twsrc%5Etfw">June 17, 2026</a></blockquote>
+<script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>
+
+![図9. プライベート情報もRichにPresence (詳細表示)](2026-12-10_figures/fig09.png)
+
+ブラウジングしているウェブページのタイトルというプライベートな情報もRichにPresenceされています。
+
+`playerctl`でメタデータを見てみるとこうです。
+
+```shell
+$ playerctl -a metadata
+foobar2000 mpris:trackid             '/'
+vivaldi mpris:artUrl              file:///tmp/..com.vivaldi.Vivaldi.QMiUeJ
+vivaldi mpris:length              68031999
+vivaldi mpris:trackid             '/org/chromium/MediaPlayer2/TrackList/TrackC3BF49793EF72F6C9170AA731D40CE77'
+vivaldi xesam:album
+vivaldi xesam:artist              円白ましろ
+vivaldi xesam:title               水の中っぽい音のアイデアをBitwigのGridで実験した。細部をこだわるとそれっぽくなるんかなあ。
+```
+
+ひょえぇーー。ツイートのページで動画を再生すると、ユーザ名がアーティストとして、ツイート本文がタイトルとして表示されます。たぶんYouTubeだと再生している動画名がでてきたりするのかも。あわやセキュリティインシデントです。こわ。
+
+目的はfoobar2000の再生情報を共有することのみなので、この際foobar2000以外は通さないようにしました ([eb867ed on enshiromashiro/discordrp-mpris](https://github.com/enshiromashiro/discordrp-mpris/commit/eb867ed3e9dfd66d27c3a6abe60af45d0d19fc42))。こういう伏線回収は不要なんだけどなあ。
+
+## おわりに
+
+というわけで、普段づかいUbuntuの中でwineで動かしているfoobar2000でもDiscordでRich Presenceできるようになりました。動いてくると楽しくなってくるのはいいのですが、あわや自主的に個人情報を漏洩してしまうところでした。
+
+セキュリティ関連のバッドニュースが溢れる昨今ですが、自主的に情報漏洩してしまわないよう、こういった状態を公開する系のことをやるときはみなさんも気をつけてくださいね。
+
+(社会的に)飛ぶぞ。
