@@ -117,6 +117,69 @@ blockquote {
     font-family: "SFMono-Regular", "Consolas", "Menlo", monospace;
 }
 
+article {
+    font-size: 1.125rem;
+    line-height: 1.9;
+}
+
+article > :is(h1, h2, h3, h4, h5, h6) {
+    line-height: 1.5;
+    margin: 2.2em 0 0.5em;
+}
+
+article > :is(h1, h2) {
+    padding-bottom: 0.2em;
+    border-bottom: 1px solid #ddd;
+}
+
+article > h1 {
+    font-size: 1.7em;
+}
+
+article > :first-child {
+    margin-top: 0;
+}
+
+article :not(pre) > code {
+    padding: 0.2em 0.4em;
+    border-radius: 4px;
+    background-color: rgba(0, 0, 0, 0.06);
+    font-size: 0.85em;
+    font-family: "SFMono-Regular", "Consolas", "Menlo", monospace;
+}
+
+article table {
+    display: block;
+    width: max-content;
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 1.4em 0;
+    border-collapse: collapse;
+    font-size: 0.95em;
+    line-height: 1.5;
+}
+
+article :is(th, td) {
+    padding: 0.5rem 0.8rem;
+    border: 1px solid #cfd8e0;
+}
+
+article th {
+    background-color: #edf2f7;
+}
+
+article hr {
+    margin: 2.5rem 0;
+    border: none;
+    border-top: 2px solid #ddd;
+}
+
+article .footnotes {
+    margin-top: 3rem;
+    border-top: 1px solid #ddd;
+    font-size: 0.85em;
+}
+
 article img {
     max-width: 100%;
     display: block;
@@ -124,7 +187,7 @@ article img {
 }
 
 article p {
-    margin: 1em 0;
+    margin: 1.4em 0;
 }
 
 article a {
